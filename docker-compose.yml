@@ -1,0 +1,7 @@
+services:
+  music-bot:
+    build: .
+    environment:
+      - BOT_TOKEN=${BOT_TOKEN}
+      - SERVER_URL=${SERVER_URL:-http://host.docker.internal:4000}
+    restart: unless-stopped
