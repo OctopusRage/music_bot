@@ -284,7 +284,9 @@ class MusicBot:
     def __init__(self):
         self.channel = PhoenixChannel()
         self.guild_ids = []
+        self.guild_voice_channels = {}  # guild_id -> [channel_id, ...]
         self.text_channel_topics = {}  # channel_id -> topic
+        self.text_channel_guild = {}  # channel_id -> guild_id
         self.voice_topic = None
         self.voice_channel_id = None
         self.queue = deque()
@@ -330,6 +332,7 @@ class MusicBot:
             guild_detail = api_get(f"/api/guilds/{guild_id}")
             channels = guild_detail.get("channels", [])
 
+            voice_channel_ids = []
             for ch in channels:
                 if ch["type"] == "text":
                     # If TEXT_CHANNEL_ID is set, only join that channel
@@ -339,19 +342,14 @@ class MusicBot:
                     try:
                         await self.channel.join(topic)
                         self.text_channel_topics[ch["id"]] = topic
+                        self.text_channel_guild[ch["id"]] = guild_id
                         self.channel.on(topic, "new_message", self._make_message_handler(guild_id, ch["id"]))
                     except Exception as e:
                         log.warning(f"Could not join text:{ch['id']}: {e}")
+                elif ch["type"] == "voice":
+                    voice_channel_ids.append(ch["id"])
 
-            # Use VOICE_CHANNEL_ID if set, otherwise pick first voice channel
-            if VOICE_CHANNEL_ID:
-                self.voice_channel_id = VOICE_CHANNEL_ID
-                log.info(f"Voice channel (from env): {VOICE_CHANNEL_ID}")
-            else:
-                for ch in channels:
-                    if ch["type"] == "voice" and not self.voice_channel_id:
-                        self.voice_channel_id = ch["id"]
-                        log.info(f"Default voice channel: {ch['name']} ({ch['id']})")
+            self.guild_voice_channels[guild_id] = voice_channel_ids
 
         log.info("Music bot is ready! Listening for commands...")
         await self._listen_task
@@ -400,9 +398,11 @@ class MusicBot:
         if self.bound_channel_id and channel_id != self.bound_channel_id:
             return
 
+        user_id = author.get("id")
+
         if content.startswith("!play "):
             url = content[6:].strip()
-            await self.cmd_play(guild_id, channel_id, url)
+            await self.cmd_play(guild_id, channel_id, url, user_id=user_id)
         elif content == "!stop":
             await self.cmd_stop(channel_id)
         elif content == "!skip":
@@ -426,7 +426,32 @@ class MusicBot:
         except Exception as e:
             log.error(f"Failed to send message: {e}")
 
-    async def cmd_play(self, guild_id, channel_id, url):
+    def find_user_voice_channel(self, guild_id, user_id):
+        """Find which voice channel a user is in. Returns channel_id or None."""
+        for vc_id in self.guild_voice_channels.get(guild_id, []):
+            try:
+                states = api_get(f"/api/channels/{vc_id}/voice-states")
+                for vs in states:
+                    if vs.get("user", {}).get("id") == user_id:
+                        return vc_id
+            except Exception:
+                continue
+        return None
+
+    async def cmd_play(self, guild_id, channel_id, url, user_id=None):
+        # Check if user is in a voice channel
+        if user_id:
+            user_vc = self.find_user_voice_channel(guild_id, user_id)
+            if not user_vc:
+                await self.send_message(channel_id, "You need to be in a voice channel to use this command.")
+                return
+            # If bot is not in voice or in a different channel, switch to user's channel
+            if self.voice_channel_id != user_vc:
+                if self.voice_topic:
+                    await self.leave_voice()
+                self.voice_channel_id = user_vc
+                log.info(f"Targeting user's voice channel: {user_vc}")
+
         # Validate URL
         if "youtube.com" not in url and "youtu.be" not in url:
             await self.send_message(channel_id, "Only YouTube URLs are supported.")
