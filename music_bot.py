@@ -177,6 +177,25 @@ def get_youtube_audio_url(url):
         log.error("yt-dlp timed out")
     return None
 
+def search_youtube(query):
+    """Search YouTube via yt-dlp and return the first result URL and title."""
+    try:
+        result = subprocess.run(
+            ["yt-dlp", f"ytsearch1:{query}", "--get-url", "--get-title",
+             "-f", "bestaudio", "--no-playlist"],
+            capture_output=True, text=True, timeout=30
+        )
+        if result.returncode == 0:
+            lines = result.stdout.strip().split("\n")
+            if len(lines) >= 2:
+                return {"title": lines[0], "url": lines[1]}
+        log.error(f"yt-dlp search error: {result.stderr}")
+    except FileNotFoundError:
+        log.error("yt-dlp not found. Install with: pip install yt-dlp")
+    except subprocess.TimeoutExpired:
+        log.error("yt-dlp search timed out")
+    return None
+
 def get_youtube_title(url):
     """Get video title via yt-dlp."""
     try:
@@ -452,12 +471,18 @@ class MusicBot:
                 self.voice_channel_id = user_vc
                 log.info(f"Targeting user's voice channel: {user_vc}")
 
-        # Validate URL
-        if "youtube.com" not in url and "youtu.be" not in url:
-            await self.send_message(channel_id, "Only YouTube URLs are supported.")
-            return
+        # Search by title if not a URL
+        if not ("youtube.com" in url or "youtu.be" in url or url.startswith("http")):
+            await self.send_message(channel_id, f"Searching: **{url}**...")
+            result = search_youtube(url)
+            if not result:
+                await self.send_message(channel_id, "No results found.")
+                return
+            title = result["title"]
+            url = result["url"]
+        else:
+            title = get_youtube_title(url)
 
-        title = get_youtube_title(url)
         self.queue.append({"url": url, "title": title, "channel_id": channel_id})
         await self.send_message(channel_id, f"Queued: **{title}**")
 
