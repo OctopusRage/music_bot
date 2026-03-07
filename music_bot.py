@@ -27,11 +27,11 @@ Requires: ffmpeg, yt-dlp (pip install yt-dlp)
 """
 
 import asyncio
-import base64
 import json
 import logging
 import os
 import signal
+import socket as sock_module
 import struct
 import subprocess
 import sys
@@ -300,6 +300,12 @@ async def read_ogg_opus_frames(stream):
 
 # ── Music Bot ──────────────────────────────────────────────────────────────
 
+def make_rtp_header(seq, timestamp, ssrc):
+    """Build a 12-byte RTP header: V=2, P=0, X=0, CC=0, M=0, PT=111."""
+    return struct.pack('>BBHII', 0x80, 111, seq % 0x10000,
+                       timestamp % 0x100000000, ssrc)
+
+
 class MusicBot:
     def __init__(self):
         self.channel = PhoenixChannel()
@@ -316,6 +322,13 @@ class MusicBot:
         self.play_task = None
         self.bot_user = None
         self.bound_channel_id = None  # if set, only respond in this channel
+        # UDP voice state
+        self.udp_sock = None
+        self.udp_host = None
+        self.udp_port = None
+        self.udp_ssrc = None
+        self.udp_seq = 0
+        self.udp_ts = 0
 
     async def start(self):
         if not BOT_TOKEN:
@@ -542,6 +555,13 @@ class MusicBot:
         if not self.voice_topic:
             await self.join_voice()
 
+        if not self.udp_sock:
+            await self.send_message(track["channel_id"], "Cannot play: UDP voice not available on server.")
+            self.playing = False
+            self.now_playing = None
+            self.queue.clear()
+            return
+
         # Start streaming
         self.play_task = asyncio.create_task(
             self._stream_track(guild_id, track)
@@ -556,7 +576,22 @@ class MusicBot:
         try:
             result = await self.channel.join(topic)
             self.voice_topic = topic
-            log.info(f"Joined voice channel {self.voice_channel_id}")
+
+            # Check for UDP voice transport
+            response = result.get("response", {})
+            udp_info = response.get("udp")
+            if udp_info:
+                self.udp_host = udp_info["host"]
+                self.udp_port = udp_info["port"]
+                self.udp_ssrc = udp_info["ssrc"]
+                self.udp_seq = 0
+                self.udp_ts = 0
+                self.udp_sock = sock_module.socket(sock_module.AF_INET, sock_module.SOCK_DGRAM)
+                log.info(f"Joined voice channel {self.voice_channel_id} (UDP mode: {self.udp_host}:{self.udp_port}, SSRC={self.udp_ssrc})")
+            else:
+                log.error(f"Server did not provide UDP voice endpoint — UDP_VOICE_PORT not set on server?")
+                await self.channel.push(topic, "phx_leave", {})
+                self.voice_topic = None
         except Exception as e:
             log.error(f"Failed to join voice: {e}")
 
@@ -567,6 +602,14 @@ class MusicBot:
             except Exception:
                 pass
             self.voice_topic = None
+
+        # Clean up UDP socket
+        if self.udp_sock:
+            self.udp_sock.close()
+            self.udp_sock = None
+            self.udp_host = None
+            self.udp_port = None
+            self.udp_ssrc = None
 
     async def _stream_track(self, guild_id, track):
         """Stream a track's audio as Opus frames over WebSocket."""
@@ -585,9 +628,11 @@ class MusicBot:
                 if self.stop_event.is_set():
                     break
 
-                # Send Opus frame to voice channel
-                b64_data = base64.b64encode(opus_frame).decode("ascii")
-                await self.channel.push(self.voice_topic, "audio_frame", {"data": b64_data})
+                # Send RTP packet over UDP
+                header = make_rtp_header(self.udp_seq, self.udp_ts, self.udp_ssrc)
+                self.udp_sock.sendto(header + opus_frame, (self.udp_host, self.udp_port))
+                self.udp_seq += 1
+                self.udp_ts += OPUS_FRAME_SAMPLES
 
                 # Pace at 20ms per frame
                 next_time += frame_duration
