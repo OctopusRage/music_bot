@@ -226,8 +226,9 @@ async def stream_opus_frames(audio_url):
         "-ac", str(OPUS_CHANNELS),
         "-b:a", "128k",
         "-frame_duration", str(OPUS_FRAME_DURATION_MS),
-        "-vbr", "off",
+        "-vbr", "on",
         "-application", "audio",
+        "-packet_loss", "3",
         "-f", "ogg",  # OGG container with Opus
         "pipe:1"
     ]
@@ -251,7 +252,7 @@ async def read_ogg_opus_frames(stream):
     buf = b""
 
     while True:
-        chunk = await stream.read(4096)
+        chunk = await stream.read(16384)
         if not chunk:
             break
         buf += chunk
