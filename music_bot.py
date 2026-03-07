@@ -55,8 +55,8 @@ VOICE_CHANNEL_ID = int(os.environ["VOICE_CHANNEL_ID"]) if os.environ.get("VOICE_
 
 OPUS_FRAME_DURATION_MS = 20
 OPUS_SAMPLE_RATE = 48000
-OPUS_CHANNELS = 1
-# Bytes per 20ms Opus frame at ~64kbps
+OPUS_CHANNELS = 2
+# Bytes per 20ms Opus frame
 OPUS_FRAME_SAMPLES = OPUS_SAMPLE_RATE * OPUS_FRAME_DURATION_MS // 1000
 
 # ── REST API helpers ────────────────────────────────────────────────────────
@@ -224,7 +224,7 @@ async def stream_opus_frames(audio_url):
         "-acodec", "libopus",
         "-ar", str(OPUS_SAMPLE_RATE),
         "-ac", str(OPUS_CHANNELS),
-        "-b:a", "64k",
+        "-b:a", "128k",
         "-frame_duration", str(OPUS_FRAME_DURATION_MS),
         "-vbr", "off",
         "-application", "audio",
