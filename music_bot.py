@@ -8,12 +8,20 @@ Usage:
   3. Set environment variables and run:
      BOT_TOKEN=bot_xxx SERVER_URL=http://localhost:4000 python music_bot.py
 
-Chat commands (in any text channel the bot can see):
+Environment variables:
+  BOT_TOKEN          — Bot token (required)
+  SERVER_URL         — Server URL (default: http://localhost:4000)
+  TEXT_CHANNEL_ID    — Only listen for commands in this channel (optional)
+  VOICE_CHANNEL_ID   — Always join this voice channel (optional, default: first found)
+
+Chat commands:
   !play <youtube_url>   — Join voice and play audio
   !stop                 — Stop playing and leave voice
   !skip                 — Skip current track
   !queue                — Show current queue
   !np                   — Now playing
+  !bind                 — Only respond in the current channel
+  !unbind               — Respond in all channels again
 
 Requires: ffmpeg, yt-dlp (pip install yt-dlp)
 """
@@ -42,6 +50,8 @@ log = logging.getLogger("music_bot")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 SERVER_URL = os.environ.get("SERVER_URL", "http://localhost:4000").rstrip("/")
 WS_URL = SERVER_URL.replace("http://", "ws://").replace("https://", "wss://") + "/socket/websocket"
+TEXT_CHANNEL_ID = int(os.environ["TEXT_CHANNEL_ID"]) if os.environ.get("TEXT_CHANNEL_ID") else None
+VOICE_CHANNEL_ID = int(os.environ["VOICE_CHANNEL_ID"]) if os.environ.get("VOICE_CHANNEL_ID") else None
 
 OPUS_FRAME_DURATION_MS = 20
 OPUS_SAMPLE_RATE = 48000
@@ -314,6 +324,7 @@ class MusicBot:
             guild_topic = f"guild:{guild_id}"
             await self.channel.join(guild_topic)
             self.channel.on(guild_topic, "bot_interaction", self.handle_interaction)
+            self.channel.on(guild_topic, "channel_created", self._make_channel_created_handler(guild_id))
 
             # Get text channels and join them
             guild_detail = api_get(f"/api/guilds/{guild_id}")
@@ -321,6 +332,9 @@ class MusicBot:
 
             for ch in channels:
                 if ch["type"] == "text":
+                    # If TEXT_CHANNEL_ID is set, only join that channel
+                    if TEXT_CHANNEL_ID and ch["id"] != TEXT_CHANNEL_ID:
+                        continue
                     topic = f"text:{ch['id']}"
                     try:
                         await self.channel.join(topic)
@@ -329,14 +343,35 @@ class MusicBot:
                     except Exception as e:
                         log.warning(f"Could not join text:{ch['id']}: {e}")
 
-            # Find first voice channel for this guild
-            for ch in channels:
-                if ch["type"] == "voice" and not self.voice_channel_id:
-                    self.voice_channel_id = ch["id"]
-                    log.info(f"Default voice channel: {ch['name']} ({ch['id']})")
+            # Use VOICE_CHANNEL_ID if set, otherwise pick first voice channel
+            if VOICE_CHANNEL_ID:
+                self.voice_channel_id = VOICE_CHANNEL_ID
+                log.info(f"Voice channel (from env): {VOICE_CHANNEL_ID}")
+            else:
+                for ch in channels:
+                    if ch["type"] == "voice" and not self.voice_channel_id:
+                        self.voice_channel_id = ch["id"]
+                        log.info(f"Default voice channel: {ch['name']} ({ch['id']})")
 
         log.info("Music bot is ready! Listening for commands...")
         await self._listen_task
+
+    def _make_channel_created_handler(self, guild_id):
+        async def handler(payload):
+            ch_type = payload.get("type")
+            ch_id = payload.get("id")
+            if ch_type == "text" and ch_id:
+                if TEXT_CHANNEL_ID and ch_id != TEXT_CHANNEL_ID:
+                    return
+                topic = f"text:{ch_id}"
+                try:
+                    await self.channel.join(topic)
+                    self.text_channel_topics[ch_id] = topic
+                    self.channel.on(topic, "new_message", self._make_message_handler(guild_id, ch_id))
+                    log.info(f"Auto-joined new text channel {ch_id}")
+                except Exception as e:
+                    log.warning(f"Could not join new text:{ch_id}: {e}")
+        return handler
 
     def _make_message_handler(self, guild_id, channel_id):
         async def handler(payload):
